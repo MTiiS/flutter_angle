@@ -40,13 +40,16 @@ public final class OpenGLManager  {
   // handle which is opaque in the Kronos implementation
   private android.opengl.EGLDisplay eglDisplayAndroid;
   private android.opengl.EGLConfig eglConfigAndroid;
+  /// The plugin context as an EGL14 handle, kept from initGL: asking for the current
+  /// context later returns whatever a viewer made current on this thread since.
+  private android.opengl.EGLContext eglContextAndroid;
+  private android.opengl.EGLSurface dummySurface;
 
   public android.opengl.EGLContext getEGLContext() {
     if (eglContext == null){
       return null;
     }
-    android.opengl.EGLContext contextAndroid = EGL14.eglGetCurrentContext();
-    return  contextAndroid;
+    return eglContextAndroid;
   }
 
   android.opengl.EGLSurface createSurfaceFromTexture(SurfaceTexture texture) {
@@ -59,16 +62,40 @@ public final class OpenGLManager  {
     return EGL14.eglCreateWindowSurface(eglDisplayAndroid, eglConfigAndroid, surface, attributes, 0);
   }
 
+  /** One 16x16 pbuffer for all viewers: every init used to make another and drop it. */
   android.opengl.EGLSurface createDummySurface() {
+    if (dummySurface != null && dummySurface != EGL14.EGL_NO_SURFACE) return dummySurface;
     int[] surfaceAttributes = new int[]{
       EGL_WIDTH, 16,
       EGL_HEIGHT, 16,
       EGL_NONE
     };
-    return EGL14.eglCreatePbufferSurface(eglDisplayAndroid, eglConfigAndroid, surfaceAttributes,0);
+    dummySurface = EGL14.eglCreatePbufferSurface(eglDisplayAndroid, eglConfigAndroid, surfaceAttributes,0);
+    return dummySurface;
   }
 
+  /**
+   * Every viewer calls this (FlutterAngle.init), and it used to create a fresh context and
+   * pbuffer each time without destroying the last ones. The context is only the share
+   * root for the viewers' own contexts, so one is enough; a context EGL no longer knows
+   * (lost GPU state) is rebuilt.
+   */
   boolean initGL() {
+    if (eglContext != null && eglContextAndroid != null && eglDisplayAndroid != null) {
+      int[] value = new int[1];
+      if (EGL14.eglQueryContext(eglDisplayAndroid, eglContextAndroid, EGL14.EGL_CONFIG_ID, value, 0)) {
+        Log.d(LOG_TAG, "Reusing plugin GL context");
+        return true;
+      }
+      Log.w(LOG_TAG, "Plugin GL context is no longer valid, creating a new one");
+      eglContext = null;
+      eglContextAndroid = null;
+      dummySurface = null;
+    }
+    return createGL();
+  }
+
+  private boolean createGL() {
     egl = (EGL10) EGLContext.getEGL();
     eglDisplay = egl.eglGetDisplay(EGL10.EGL_DEFAULT_DISPLAY);
 
@@ -116,6 +143,7 @@ public final class OpenGLManager  {
     configId = valA[0];
 
     eglDisplayAndroid = EGL14.eglGetCurrentDisplay();
+    eglContextAndroid = EGL14.eglGetCurrentContext();
     int[] attribA = {EGL14.EGL_CONFIG_ID, configId, EGL14.EGL_NONE};
     android.opengl.EGLConfig[] configA = new android.opengl.EGLConfig[1];
     int[] nConfigA = new int[1];
@@ -143,6 +171,9 @@ public final class OpenGLManager  {
     egl.eglTerminate(eglDisplay);
 
     EGL14.eglTerminate(eglDisplayAndroid);
+    eglContext = null;
+    eglContextAndroid = null;
+    dummySurface = null;
     Log.d(LOG_TAG, "OpenGL deinit OK.");
   }
 

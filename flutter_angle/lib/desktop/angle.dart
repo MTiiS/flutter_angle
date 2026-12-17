@@ -557,7 +557,18 @@ class FlutterAngle {
   }
 
   Future<void> deleteTexture(FlutterAngleTexture texture,[bool releaseAll = true]) async {
-    if (Platform.isAndroid) return;
+    if (Platform.isAndroid) {
+      // The plugin keeps each texture (SurfaceTexture + EGL window surface) until told
+      // to free it. Returning here leaked a full-size buffer per viewer until the GPU
+      // ran out of memory and the engine aborted in SurfaceTexture.updateTexImage.
+      if (!releaseAll) return;
+      try {
+        await _channel.invokeMethod('deleteTexture', {"textureId": texture.textureId});
+      } catch (e) {
+        angleConsole.warning('deleteTexture failed: $e');
+      }
+      return;
+    }
 
     if(_useSurface && texture.surfaceId != nullptr){
       _libEGL!.eglMakeCurrent(_display, texture.surfaceId!, texture.surfaceId!, _baseAppContext);

@@ -212,6 +212,9 @@ public class FlutterAnglePlugin implements FlutterPlugin, MethodCallHandler {
       case "resizeTexture":
         changeSize(call, result);
         break;
+      case "deleteTexture":
+        deleteTextureImplementation(call, result);
+        break;
       default:
         result.notImplemented();
         break;
@@ -278,6 +281,27 @@ public class FlutterAnglePlugin implements FlutterPlugin, MethodCallHandler {
     result.success(response);
 
     Log.i(TAG, "Created a new texture " + width + "x" + height);
+  }
+
+  /**
+   * Frees one texture: its EGL window surface and its SurfaceTexture / SurfaceProducer.
+   * Without this every texture stayed in [flutterTextureMap] until the engine detached,
+   * a full-size buffer per viewer, until the GPU ran out of memory and
+   * SurfaceTexture.updateTexImage threw inside the engine (an abort, not an exception).
+   */
+  private void deleteTextureImplementation(MethodCall call, MethodChannel.Result result) {
+    Map<String, Object> arguments = (Map<String, Object>) call.arguments;
+    Object id = arguments == null ? null : arguments.get("textureId");
+    FlutterGLTexture texture = id instanceof Number ? flutterTextureMap.remove(((Number) id).longValue()) : null;
+    if (texture != null) {
+      try {
+        texture.release();
+        Log.i(TAG, "Released texture " + id + " " + texture.width + "x" + texture.height + ", live textures: " + flutterTextureMap.size());
+      } catch (Throwable t) {
+        Log.e(TAG, "Error releasing texture " + id, t);
+      }
+    }
+    result.success(null);
   }
 
   private void changeSize(MethodCall call, MethodChannel.Result result){
@@ -493,6 +517,27 @@ public class FlutterAnglePlugin implements FlutterPlugin, MethodCallHandler {
       // }
     }
     
+    /**
+     * Frees this texture only. Unlike [dispose] it leaves the plugin's shared GL
+     * context alone ([OpenGLManager#deinitGL] would terminate the display under
+     * every other live viewer). The surface goes first: it is the producer side
+     * of the SurfaceTexture. A surface still current on the caller's thread is
+     * destroyed by EGL once it is no longer current (the next viewer's eglMakeCurrent).
+     */
+    protected void release() {
+      if (disposed) return;
+      disposed = true;
+      if (openGLManager != null && surface != null) {
+        EGL14.eglDestroySurface(openGLManager.getEglDisplayAndroid(), surface);
+        surface = null;
+      }
+      if (usingSurfaceProducer && surfaceProducer != null) {
+        surfaceProducer.release();
+      } else if (surfaceTextureEntry != null) {
+        surfaceTextureEntry.release();
+      }
+    }
+
     protected void dispose() {
       if (!disposed) {
         if (usingSurfaceProducer && surfaceProducer != null) {
